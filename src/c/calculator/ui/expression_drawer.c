@@ -6,6 +6,7 @@
 #include "core/inbuilt_constants.h"
 #include "core/expression.h"
 #include "core/inbuilt_functions.h"
+#include "calculator/evaluator/string_buffer.h"
 #include "calculator/ui/special_expressions/draw_sqrt.h"
 #include "calculator/ui/special_expressions/draw_frac.h"
 #include "calculator/ui/special_expressions/draw_abs.h"
@@ -111,7 +112,7 @@ static ExpressionDimensions calculate_dimensions_impl(TokenExpression* expr, siz
 
         switch (node->type) {
             case NODE_TYPE_NUMBER: {
-                dimensions.w += strlen(node->node.num_str) * FONT_WIDTH_6x8 * font_scale;
+                dimensions.w += (node->node.num_str.end - node->node.num_str.start) * FONT_WIDTH_6x8 * font_scale;
                 (*index)++;
                 break;
             }
@@ -216,7 +217,7 @@ void draw_expression_impl(ST7789* display,
             case NODE_TYPE_NUMBER: {
                 if (draw_cursor) {
                     if (*index == expr->node_index) {
-                        if (expr->char_index == __SIZE_MAX__) {
+                        if (expr->char_index == UINT16_MAX) {
                             set_cursor_position(cursor, *x - font_scale, cursor_y);
                         } else {
                             uint16_t cursor_x = *x - font_scale + expr->char_index * FONT_WIDTH_6x8 * font_scale;
@@ -225,8 +226,11 @@ void draw_expression_impl(ST7789* display,
                     }
                 }
 
-                st7789_draw_string(display, *x, baseline_y - FONT_HEIGHT_6x8 * font_scale, node->node.num_str, font_color, font_scale, bg_color);
-                *x += strlen(node->node.num_str) * FONT_WIDTH_6x8 * font_scale;
+                char num_str_buffer[MAX_STRING_BUFFER_LENGTH + 1];
+                get_string_string_buffer(&expr->string_buffer, &node->node.num_str, num_str_buffer);
+
+                st7789_draw_string(display, *x, baseline_y - FONT_HEIGHT_6x8 * font_scale, num_str_buffer, font_color, font_scale, bg_color);
+                *x += (node->node.num_str.end - node->node.num_str.start) * FONT_WIDTH_6x8 * font_scale;
                 (*index)++;
                 break;
             }

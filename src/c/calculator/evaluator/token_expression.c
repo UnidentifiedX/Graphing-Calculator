@@ -1,5 +1,6 @@
 #include "token_expression.h"
 #include "core/inbuilt_functions.h"
+#include "string_buffer.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,17 +39,18 @@ bool is_special_display_function(char* identifier) {
 }
 
 static bool is_between_nodes(TokenExpression* expr);
-static void merge_number_strings(char* dst, const char* src, StringMergeDirection direction);
-static bool can_merge_number_strings(const char* dst, const char* src);
-static void shift_tokens_right(TokenExpression* expr, size_t index, size_t places);
-static void shift_tokens_left(TokenExpression* expr, size_t index, size_t places);
+static StringRange merge_number_strings(TokenExpression* expr, Node* left, Node* right);
+static StringRange insert_number_string(TokenExpression* expr, Node* number_node);
+static void shift_tokens_right(TokenExpression* expr, uint16_t index, uint16_t places);
+static void shift_tokens_left(TokenExpression* expr, uint16_t index, uint16_t places);
 static void insert_node_atomically(TokenExpression* expr, Node* node);
 static void insert_atomic_node_within_number(TokenExpression* expr, Node* current_node, Node* node);
 static void delete_node_atomically(TokenExpression* expr);
 
 void init_token_expression(TokenExpression* expr) {
+    init_string_buffer(&expr->string_buffer);
     expr->node_index = 0;
-    expr->char_index = __SIZE_MAX__;
+    expr->char_index = UINT16_MAX;
     expr->size = 0;
 
     for (size_t i = 0; i < MAX_TOKEN_EXPRESSION_BUFFER_SIZE; i++) {
@@ -73,18 +75,18 @@ bool shift_cursor(TokenExpression* expr, CursorDirection direction) {
                 expr->char_index = 0;
             } else {
                 expr->node_index++;
-                expr->char_index = __SIZE_MAX__;
+                expr->char_index = UINT16_MAX;
             }
         } else if (current_node->type == NODE_TYPE_NUMBER) {
             expr->char_index++;
-            if (expr->char_index >= strlen(current_node->node.num_str)) {
-                expr->char_index = __SIZE_MAX__;
+            if (expr->char_index >= current_node->node.num_str.end - current_node->node.num_str.start) {
+                expr->char_index = UINT16_MAX;
                 expr->node_index++;
             }
         } else {
             // this means the buffer is in an intermediate invalid state because of some shifting but we can move the cursor right
             expr->node_index++;
-            expr->char_index = expr->node_buffer[expr->node_index].type == NODE_TYPE_NUMBER ? 0 : __SIZE_MAX__;
+            expr->char_index = expr->node_buffer[expr->node_index].type == NODE_TYPE_NUMBER ? 0 : UINT16_MAX;
         }
     } else if (direction == CURSOR_DIRECTION_LEFT) {
         if (expr->node_index == 0 && is_between)
@@ -93,10 +95,10 @@ bool shift_cursor(TokenExpression* expr, CursorDirection direction) {
             Node* previous_node = &expr->node_buffer[expr->node_index - 1];
             if (previous_node->type == NODE_TYPE_NUMBER) {
                 expr->node_index--;
-                expr->char_index = strlen(previous_node->node.num_str) - 1;
+                expr->char_index = previous_node->node.num_str.end - previous_node->node.num_str.start - 1;
             } else {
                 expr->node_index--;
-                expr->char_index = __SIZE_MAX__;
+                expr->char_index = UINT16_MAX;
             }
         } else if (current_node->type == NODE_TYPE_NUMBER) {
             expr->char_index--;
@@ -136,7 +138,7 @@ void insert_node(TokenExpression* expr, Node* node) {
             if (node->type == NODE_TYPE_NUMBER && expr->node_index > 0) {
                 Node* previous_node = &expr->node_buffer[expr->node_index - 1];
                 if (previous_node->type == NODE_TYPE_NUMBER) {
-                    merge_number_strings(previous_node->node.num_str, node->node.num_str, STRING_MERGE_APPEND);
+                    previous_node->node.num_str = merge_number_strings(expr, previous_node, node); // merges into the previous node
                     return;
                 }
             }
@@ -160,29 +162,16 @@ void insert_node(TokenExpression* expr, Node* node) {
                 Node* previous_node = (expr->node_index > 0) ? &expr->node_buffer[expr->node_index - 1] : NULL;
 
                 if (previous_node && previous_node->type == NODE_TYPE_NUMBER) {
-                    merge_number_strings(previous_node->node.num_str, node->node.num_str, STRING_MERGE_APPEND);
+                    previous_node->node.num_str = merge_number_strings(expr, previous_node, node); // merges into the previous node
                     return; // cursor remains in the same position
                 } else if (current_node->type == NODE_TYPE_NUMBER) { // check if current node is a number if it is just prepend
-                    merge_number_strings(current_node->node.num_str, node->node.num_str, STRING_MERGE_PREPEND);
+                    current_node->node.num_str = merge_number_strings(expr, node, current_node); // merges into the current node (prepending)
                 } else {
                     insert_node_atomically(expr, node);
                     expr->char_index = 0;
                 }
-            } else {
-                // new_num_str = num_str[:self.char_index] + node.num_str + num_str[self.char_index:]
-                if (!can_merge_number_strings(current_node->node.num_str, node->node.num_str)) {
-                    fprintf(stderr, "Error: Cannot merge number strings, resulting string would exceed maximum length\n");
-                    return;
-                }
-
-                char new_num_str[MAX_NUMBER_STRING_LENGTH];
-                size_t current_length = strlen(current_node->node.num_str);
-                size_t src_length = strlen(node->node.num_str);
-                memcpy(new_num_str, current_node->node.num_str, expr->char_index);
-                memcpy(new_num_str + expr->char_index, node->node.num_str, src_length);
-                memcpy(new_num_str + expr->char_index + src_length, current_node->node.num_str + expr->char_index, current_length - expr->char_index);
-                new_num_str[current_length + src_length] = '\0';
-                strcpy(current_node->node.num_str, new_num_str);
+            } else { // within the number node
+                insert_number_string(expr, node);
             }
             break;
         }
@@ -213,24 +202,20 @@ void insert_node(TokenExpression* expr, Node* node) {
                 if (is_special_display_function(node->node.func_identifier)) {
                     size_t arity = get_function_arity(get_inbuilt_function_from_identifier(node->node.func_identifier));
                     
-                    char* current_num_str = current_node->node.num_str;
-                    char left_num_str[MAX_NUMBER_STRING_LENGTH];
-                    memcpy(left_num_str, current_num_str, expr->char_index);
-                    left_num_str[expr->char_index] = '\0';
-                    char right_num_str[MAX_NUMBER_STRING_LENGTH];
-                    memcpy(right_num_str, current_num_str + expr->char_index, strlen(current_num_str) - expr->char_index);
-                    right_num_str[strlen(current_num_str) - expr->char_index] = '\0';
-                    strcpy(current_node->node.num_str, left_num_str); // current number node is the left part of the split number
-                    
                     expr->node_index++; // move to the right of the current number node
                     shift_tokens_right(expr, expr->node_index, arity + 2); // arity + function node + right number node
                     expr->node_buffer[expr->node_index] = *node; // insert the function node
                     for (size_t i = 0; i < arity; i++) {
                         expr->node_buffer[expr->node_index + 1 + i].type = NODE_TYPE_END_OF_ARGUMENT;
                     }
+
                     Node* right_number_node = &expr->node_buffer[expr->node_index + arity + 1];
                     right_number_node->type = NODE_TYPE_NUMBER;
-                    strcpy(right_number_node->node.num_str, right_num_str);
+                    right_number_node->node.num_str.start = current_node->node.num_str.start + expr->char_index; 
+                    right_number_node->node.num_str.end = current_node->node.num_str.end; // right
+
+                    current_node->node.num_str.end = current_node->node.num_str.start + expr->char_index; // left
+
                     expr->size += (arity + 2);
                 } else {
                     insert_atomic_node_within_number(expr, current_node, node);
@@ -253,8 +238,8 @@ void delete_node(TokenExpression* expr) {
 
     bool is_between = is_between_nodes(expr);
     if (is_between) {
-        if (current_node->type == NODE_TYPE_NUMBER && strlen(current_node->node.num_str) != 1) {
-            memmove(current_node->node.num_str, current_node->node.num_str + 1, strlen(current_node->node.num_str)); // delete the first character of the number string
+        if (current_node->type == NODE_TYPE_NUMBER && current_node->node.num_str.end - current_node->node.num_str.start != 1) {
+            delete_character_string_buffer(&expr->string_buffer, &current_node->node.num_str, 0);
         } else if (current_node->type == NODE_TYPE_FUNCTION) {
             if (is_special_display_function(current_node->node.func_identifier)) {
                 size_t arity = get_function_arity(get_inbuilt_function_from_identifier(current_node->node.func_identifier));
@@ -336,22 +321,11 @@ void delete_node(TokenExpression* expr) {
         } else {
             delete_node_atomically(expr);
         }
-    } else {
-        char right[MAX_NUMBER_STRING_LENGTH];
-        size_t current_node_length = strlen(current_node->node.num_str);
-        size_t right_length = current_node_length - expr->char_index - 1;
-        memcpy(right, current_node->node.num_str + expr->char_index + 1, right_length);
-        right[right_length] = '\0';
-        char left[MAX_NUMBER_STRING_LENGTH];
-        memcpy(left, current_node->node.num_str, expr->char_index);
-        left[expr->char_index] = '\0';
+    } else { // in a number node
+        delete_character_string_buffer(&expr->string_buffer, &current_node->node.num_str, expr->char_index);
 
-        char new_num_str[MAX_NUMBER_STRING_LENGTH];
-        strcpy(new_num_str, left);
-        strcat(new_num_str, right);
-        strcpy(current_node->node.num_str, new_num_str);
-
-        if (right_length == 0) {
+        uint16_t num_length = current_node->node.num_str.end - current_node->node.num_str.start;
+        if (num_length == 1) { // say the layout is x|y. Deleting the y makes it x| . So we need to move the cursor to the next node
             shift_cursor(expr, CURSOR_DIRECTION_RIGHT);
         }
     }
@@ -363,7 +337,20 @@ void backspace_node(TokenExpression* expr) {
     }
 }
 
-size_t to_tokens(TokenExpression* expr, SyntaxToken* tokens, size_t max_tokens) {
+static Node char_to_number_node(TokenExpression* expr, char c) {
+    Node node = { .type = NODE_TYPE_NUMBER };
+
+    append_character_to_string_buffer(&expr->string_buffer, &node.node.num_str, c);
+
+    return node;
+}
+
+void insert_number_character(TokenExpression* expr, char c) {
+    Node number_node = char_to_number_node(expr, c);
+    insert_node(expr, &number_node);
+}
+
+size_t to_tokens(TokenExpression* expr, SyntaxToken* tokens, uint16_t max_tokens) {
     size_t token_count = 0;
     size_t arity_stack[32]; // stack to keep track of function arities
     size_t arity_stack_size = 0;
@@ -373,7 +360,11 @@ size_t to_tokens(TokenExpression* expr, SyntaxToken* tokens, size_t max_tokens) 
 
         switch (node->type) {
             case NODE_TYPE_NUMBER: {
-                tokens[token_count++] = (SyntaxToken){ .kind = SYNTAX_KIND_NUMBER, .value.number = strtod(node->node.num_str, NULL) };
+                char num_str[MAX_STRING_BUFFER_LENGTH];
+                get_string_string_buffer(&expr->string_buffer, &node->node.num_str, num_str);
+                tokens[token_count++] = (SyntaxToken){ .kind = SYNTAX_KIND_NUMBER, 
+                    .value.number = strtod(num_str, NULL) 
+                };
                 break;
             }
             case NODE_TYPE_VARIABLE: {
@@ -421,8 +412,9 @@ size_t to_tokens(TokenExpression* expr, SyntaxToken* tokens, size_t max_tokens) 
 }
 
 void reset_token_expression(TokenExpression* expr) {
+    init_string_buffer(&expr->string_buffer);
     expr->node_index = 0;
-    expr->char_index = __SIZE_MAX__;
+    expr->char_index = UINT16_MAX;
     expr->size = 0;
 
     for (size_t i = 0; i < MAX_TOKEN_EXPRESSION_BUFFER_SIZE; i++) {
@@ -432,10 +424,10 @@ void reset_token_expression(TokenExpression* expr) {
 
 // at the start of a number or at an atomic/function node
 static bool is_between_nodes(TokenExpression* expr) {
-    return expr->char_index == __SIZE_MAX__ || expr->char_index == 0;
+    return expr->char_index == UINT16_MAX || expr->char_index == 0;
 }
 
-static void shift_tokens_right(TokenExpression* expr, size_t index, size_t places) {
+static void shift_tokens_right(TokenExpression* expr, uint16_t index, uint16_t places) {
     if (expr->size + places > MAX_TOKEN_EXPRESSION_BUFFER_SIZE) {
         fprintf(stderr, "Error: Cannot shift tokens right, buffer overflow\n");
         return;
@@ -452,18 +444,18 @@ static void shift_tokens_right(TokenExpression* expr, size_t index, size_t place
     }
 }
 
-static void shift_tokens_left(TokenExpression* expr, size_t index, size_t places) {
+static void shift_tokens_left(TokenExpression* expr, uint16_t index, uint16_t places) {
     if (index < places) {
         fprintf(stderr, "Error: Cannot shift tokens left, index out of bounds\n");
         return;
     }
 
-    for (size_t i = index; i < expr->size; i++) {
+    for (uint16_t i = index; i < expr->size; i++) {
         expr->node_buffer[i - places] = expr->node_buffer[i];
     }
 
     // Clear the now-unused nodes at the end of the buffer
-    for (size_t i = expr->size - places; i < expr->size; i++) {
+    for (uint16_t i = expr->size - places; i < expr->size; i++) {
         expr->node_buffer[i].type = NODE_TYPE_EMPTY;
     }
 }
@@ -478,25 +470,21 @@ static void insert_node_atomically(TokenExpression* expr, Node* node) {
     shift_tokens_right(expr, expr->node_index, 1);
     expr->node_buffer[expr->node_index] = *node;
     expr->size++;
-    expr->char_index = __SIZE_MAX__; // reset char_index to indicate we're between nodes
+    expr->char_index = UINT16_MAX; // reset char_index to indicate we're between nodes
 }
 
 static void insert_atomic_node_within_number(TokenExpression* expr, Node* current_node, Node* new_node) {
-    size_t node_index = expr->node_index;
-    size_t char_index = expr->char_index;
-
-    char* current_num_str = current_node->node.num_str;
-    size_t current_length = strlen(current_num_str);
-
-    char right_num_str[MAX_NUMBER_STRING_LENGTH];
-    memcpy(right_num_str, current_num_str + char_index, current_length - char_index);
-    right_num_str[current_length - char_index] = '\0';
-
-    current_num_str[char_index] = '\0'; // truncate the current number string
+    // because numbers are just indices in a string buffer we just need to split the number string indices
+    uint16_t char_index = expr->char_index;
+    
+    StringRange current_num_str_range = current_node->node.num_str;
 
     Node right_number_node;
     right_number_node.type = NODE_TYPE_NUMBER;
-    memcpy(right_number_node.node.num_str, right_num_str, strlen(right_num_str) + 1);
+    right_number_node.node.num_str.start = current_num_str_range.start + char_index;
+    right_number_node.node.num_str.end = current_num_str_range.end;
+
+    current_node->node.num_str.end = current_num_str_range.start + char_index; // truncate the current number string range
 
     shift_tokens_right(expr, expr->node_index + 1, 2); // shift all nodes two positions to the right
     expr->node_buffer[expr->node_index + 1] = *new_node; // insert the new node
@@ -520,35 +508,32 @@ static void delete_node_atomically(TokenExpression* expr) {
 
     if (new_current_node->type == NODE_TYPE_NUMBER) {
         if (previous_node && previous_node->type == NODE_TYPE_NUMBER) {
-            merge_number_strings(previous_node->node.num_str, new_current_node->node.num_str, STRING_MERGE_APPEND);
+            printf("Merging number nodes after deletion\n");
+            uint16_t previous_length = previous_node->node.num_str.end - previous_node->node.num_str.start;
+            new_current_node->node.num_str = merge_number_strings(expr, previous_node, new_current_node); // merge into the previous node
             shift_tokens_left(expr, expr->node_index, 1);
+
             expr->size--;
             expr->node_index--; // move the cursor to the previous node
-            expr->char_index = strlen(previous_node->node.num_str); // set char_index to the end of the merged number
+            expr->char_index = previous_length; // set char_index to the end of the merged number
         } else {
             expr->char_index = 0;
         }
     } else {
-        expr->char_index = __SIZE_MAX__; // reset char_index to indicate we're between nodes
+        expr->char_index = UINT16_MAX; // reset char_index to indicate we're between nodes
     }
 }
 
-static bool can_merge_number_strings(const char* dst, const char* src) {
-    return (strlen(dst) + strlen(src)) < MAX_NUMBER_STRING_LENGTH;
+StringRange merge_number_strings(TokenExpression* expr, Node* left, Node* right) {
+    StringRange merged_range;
+    merge_numbers_string_buffer(&expr->string_buffer, &left->node.num_str, &right->node.num_str, &merged_range);
+    return merged_range;
 }
 
-// just does a check and merges the string nothing else
-static void merge_number_strings(char* dst, const char* src, StringMergeDirection direction) {
-    if (can_merge_number_strings(dst, src)) {
-        if (direction == STRING_MERGE_PREPEND) {
-            memmove(dst + strlen(src), dst, strlen(dst) + 1);
-            memcpy(dst, src, strlen(src));
-        } else {
-            strcat(dst, src);
-        }
-    } else {
-        fprintf(stderr, "Error: Cannot merge number strings, resulting string would exceed maximum length\n");
-    }
+StringRange insert_number_string(TokenExpression* expr, Node* number_node) {
+    StringRange new_range;
+    insert_string_buffer(&expr->string_buffer, &number_node->node.num_str, expr->char_index, &number_node->node.num_str, &new_range);
+    return new_range;
 }
 
 void output_token_expression(const TokenExpression* expr) {

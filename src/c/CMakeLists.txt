@@ -80,7 +80,9 @@ add_executable(c main.c
         calculator/pages/graph_page.h
         calculator/pages/graph_page.c
         calculator/ui/graph_drawer.h
-        calculator/ui/graph_drawer.c)
+        calculator/ui/graph_drawer.c
+        calculator/evaluator/string_buffer.h
+        calculator/evaluator/string_buffer.c)
 
 pico_set_program_name(c "c")
 pico_set_program_version(c "0.1")

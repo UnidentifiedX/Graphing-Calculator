@@ -11,7 +11,7 @@
 #include "calculator/pages/graphing_page.h"
 #include "calculator/pages/graph_page.h"
 
-#define CALCULATOR_PAGE_MAX_HISTORY_SIZE 4
+#define CALCULATOR_PAGE_MAX_HISTORY_SIZE 10
 
 static const uint16_t CALCULATOR_PAGE_CURSOR_THICKNESS      = 1;
 static const uint16_t CALCULATOR_PAGE_CURSOR_HEIGHT         = 16;
@@ -54,7 +54,7 @@ static CalculatorPageData calculator_page_data = {
     .browsing_history_index = 0,
     .current_expression = (TokenExpression){
         .node_index = 0,
-        .char_index = __SIZE_MAX__,
+        .char_index = UINT16_MAX,
         .size = 0
     },
     .cursor = {0}
@@ -179,17 +179,17 @@ static void keystroke_to_action(PageManager* manager, Keystroke key) {
     TokenExpression* expr = &calculator_page_data.current_expression;
 
     switch (key) {
-        case KEYSTROKE_0:                 insert_node(expr, &(Node){ .type = NODE_TYPE_NUMBER, .node.num_str = "0" }); break;
-        case KEYSTROKE_1:                 insert_node(expr, &(Node){ .type = NODE_TYPE_NUMBER, .node.num_str = "1" }); break;
-        case KEYSTROKE_2:                 insert_node(expr, &(Node){ .type = NODE_TYPE_NUMBER, .node.num_str = "2" }); break;
-        case KEYSTROKE_3:                 insert_node(expr, &(Node){ .type = NODE_TYPE_NUMBER, .node.num_str = "3" }); break;
-        case KEYSTROKE_4:                 insert_node(expr, &(Node){ .type = NODE_TYPE_NUMBER, .node.num_str = "4" }); break;
-        case KEYSTROKE_5:                 insert_node(expr, &(Node){ .type = NODE_TYPE_NUMBER, .node.num_str = "5" }); break;
-        case KEYSTROKE_6:                 insert_node(expr, &(Node){ .type = NODE_TYPE_NUMBER, .node.num_str = "6" }); break;
-        case KEYSTROKE_7:                 insert_node(expr, &(Node){ .type = NODE_TYPE_NUMBER, .node.num_str = "7" }); break;
-        case KEYSTROKE_8:                 insert_node(expr, &(Node){ .type = NODE_TYPE_NUMBER, .node.num_str = "8" }); break;
-        case KEYSTROKE_9:                 insert_node(expr, &(Node){ .type = NODE_TYPE_NUMBER, .node.num_str = "9" }); break;
-        case KEYSTROKE_DECIMAL_POINT:     insert_node(expr, &(Node){ .type = NODE_TYPE_NUMBER, .node.num_str = "." }); break;
+        case KEYSTROKE_0:                 insert_number_character(expr, '0'); break;
+        case KEYSTROKE_1:                 insert_number_character(expr, '1'); break;
+        case KEYSTROKE_2:                 insert_number_character(expr, '2'); break;
+        case KEYSTROKE_3:                 insert_number_character(expr, '3'); break;
+        case KEYSTROKE_4:                 insert_number_character(expr, '4'); break;
+        case KEYSTROKE_5:                 insert_number_character(expr, '5'); break;
+        case KEYSTROKE_6:                 insert_number_character(expr, '6'); break;
+        case KEYSTROKE_7:                 insert_number_character(expr, '7'); break;
+        case KEYSTROKE_8:                 insert_number_character(expr, '8'); break;
+        case KEYSTROKE_9:                 insert_number_character(expr, '9'); break;
+        case KEYSTROKE_DECIMAL_POINT:     insert_number_character(expr, '.'); break;
         case KEYSTROKE_OPEN_PARENTHESIS:  insert_node(expr, &(Node){ .type = NODE_TYPE_ATOM, .node.token = (SyntaxToken){ .kind = SYNTAX_KIND_OPEN_PARENTHESIS } }); break;
         case KEYSTROKE_CLOSE_PARENTHESIS: insert_node(expr, &(Node){ .type = NODE_TYPE_ATOM, .node.token = (SyntaxToken){ .kind = SYNTAX_KIND_CLOSE_PARENTHESIS } }); break;
         case KEYSTROKE_PLUS:              insert_node(expr, &(Node){ .type = NODE_TYPE_ATOM, .node.token = (SyntaxToken){ .kind = SYNTAX_KIND_PLUS } }); break;
@@ -218,7 +218,11 @@ static void keystroke_to_action(PageManager* manager, Keystroke key) {
             Node result_node = {
                 .type = NODE_TYPE_NUMBER
             };
-            snprintf(result_node.node.num_str, sizeof(result_node.node.num_str), "%g", result);
+
+            char result_str[MAX_STRING_BUFFER_LENGTH];
+            get_string_string_buffer(&expr->string_buffer, &result_node.node.num_str, result_str);
+            snprintf(result_str, sizeof(result_str), "%g", result);
+            append_string_to_string_buffer(&result_expr.string_buffer, &result_node.node.num_str, result_str);
             insert_node(&result_expr, &result_node);
 
             // circular buffer for history. [0] is the oldest, [history_size - 1] is the most recent. if overflow, we overwrite starting from [0]

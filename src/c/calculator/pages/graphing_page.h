@@ -5,7 +5,7 @@
 #include "calculator/evaluator/token_expression.h"
 #include "calculator/ui/expression_drawer.h"
 
-#define GRAPHING_PAGE_MAX_PLOTS 3
+#define GRAPHING_PAGE_MAX_PLOTS 5
 
 typedef struct {
     TokenExpression expression;
