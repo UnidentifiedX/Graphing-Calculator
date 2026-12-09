@@ -154,9 +154,6 @@ static void keystroke_to_action(PageManager* manager, Keystroke key) {
         case KEYSTROKE_X:                 insert_node(expr, &(Node){ .type = NODE_TYPE_VARIABLE, .node.var_identifier = "x" }); break;
         case KEYSTROKE_PI:                insert_node(expr, &(Node){ .type = NODE_TYPE_VARIABLE, .node.var_identifier = "pi" }); break;
         case KEYSTROKE_E:                 insert_node(expr, &(Node){ .type = NODE_TYPE_VARIABLE, .node.var_identifier = "e" }); break;
-        case KEYSTROKE_ENTER: {
-            return;
-        }
         case KEYSTROKE_BACKSPACE: backspace_node(expr); break;
         case KEYSTROKE_CLEAR: {
             // clear the current expression
@@ -168,6 +165,7 @@ static void keystroke_to_action(PageManager* manager, Keystroke key) {
         }
         case KEYSTROKE_LEFT: shift_cursor(expr, CURSOR_DIRECTION_LEFT); break;
         case KEYSTROKE_RIGHT: shift_cursor(expr, CURSOR_DIRECTION_RIGHT); break;
+        case KEYSTROKE_ENTER: // fall through
         case KEYSTROKE_DOWN: {
             if (graphing_page_data.current_selected_plot_index < GRAPHING_PAGE_MAX_PLOTS - 1) {
                 graphing_page_data.current_selected_plot_index++;

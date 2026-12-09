@@ -66,7 +66,7 @@ double evaluate(const Expression* expressions, size_t index, const VariableEnvir
             if (!isnan(constant_value)) return constant_value; // inbuilt constant
 
             double variable_value = get_variable_value(expression->value.variable, env);
-            printf("Variable value: %g\n", variable_value);
+            
             if (!isnan(variable_value)) return variable_value; // user-defined variable
             
             fprintf(stderr, "Error: Undefined variable '%s'\n", expression->value.variable);

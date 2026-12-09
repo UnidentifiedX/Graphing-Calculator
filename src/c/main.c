@@ -16,7 +16,7 @@ int main()
 
     PageManager page_manager;
     init_page_manager(&page_manager);
-    set_page(&page_manager, &calculator_page);
+    set_page(&page_manager, &graphing_page);
 
     uint64_t last_tick = time_us_64();
     while (true) {

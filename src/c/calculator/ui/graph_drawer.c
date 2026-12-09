@@ -4,6 +4,8 @@
 #include "core/evaluator.h"
 #include <math.h>
 #include <stdbool.h>
+#include "pico/stdlib.h"
+#include "calculator/pages/graphing_page.h"
 
 static const uint16_t TICK_LENGTH = 4;
 static const uint16_t TICK_WIDTH  = 1;
@@ -12,25 +14,25 @@ static const uint16_t AXIS_WIDTH  = 1;
 static const uint16_t MAX_VERTICAL_JUMP_PIXELS = ST7789_HEIGHT / 3;
 static const uint16_t PIXEL_SIZE = 2;
 
-// Choose a nice tick interval: 1, 2, 5, 10, 20, 50, etc.
-static double calculate_tick_interval(double range, uint16_t pixel_span) {
-    if (range <= 0 || pixel_span == 0) return 1.0;
+// // Choose a nice tick interval: 1, 2, 5, 10, 20, 50, etc.
+// static double calculate_tick_interval(double range, uint16_t pixel_span) {
+//     if (range <= 0 || pixel_span == 0) return 1.0;
 
-    // Aim for approximately 60 pixels between major ticks.
-    double raw_interval = range * 60.0 / pixel_span;
+//     // Aim for approximately 60 pixels between major ticks.
+//     double raw_interval = range * 60.0 / pixel_span;
 
-    double magnitude = pow(10.0, floor(log10(raw_interval)));
-    double normalized = raw_interval / magnitude;
+//     double magnitude = pow(10.0, floor(log10(raw_interval)));
+//     double normalized = raw_interval / magnitude;
 
-    if (normalized <= 1.0)
-        return magnitude;
-    else if (normalized <= 2.0)
-        return 2.0 * magnitude;
-    else if (normalized <= 5.0)
-        return 5.0 * magnitude;
-    else
-        return 10.0 * magnitude;
-}
+//     if (normalized <= 1.0)
+//         return magnitude;
+//     else if (normalized <= 2.0)
+//         return 2.0 * magnitude;
+//     else if (normalized <= 5.0)
+//         return 5.0 * magnitude;
+//     else
+//         return 10.0 * magnitude;
+// }
 
 
 // (x1, y1) is top-left; (x2, y2) is bottom-right.
@@ -131,23 +133,28 @@ void draw_axes(ST7789* display,
 }
 
 // (x1, y1) is the top-left corner of the graphing area, (x2, y2) is the bottom-right corner of the graphing area
-void plot_expression(ST7789* display, TokenExpression* expr, 
+// (x1_clip, x2_clip) is the horizontal clipping range for the graphing area in pixel space
+static void plot_expression(ST7789* display, TokenExpression* expr, 
                         uint16_t x1, uint16_t y1, 
                         uint16_t x2, uint16_t y2,
                         double x_min, double x_max,
                         double y_min, double y_max,
+                        uint16_t x1_clip, uint16_t x2_clip,
                         uint16_t color) {
+    if (expr->size == 0) return;
+
     double dx = (x_max - x_min) / (double)(x2 - x1);
     double dy = (y_max - y_min) / (double)(y2 - y1);
 
     Variable variable = {.name = "x", .value = 0};
     VariableEnvironment env = { .variables = &variable, .count = 1 };
 
-    uint16_t prev_x_pixel = 0, prev_y_pixel = 0;
+    uint16_t prev_x_pixel = 0;
+    uint16_t prev_y_pixel = 0;
     double prev_y_value = 0;
     bool prev_defined = false;   // false at start and after NaN
 
-    for (uint16_t x_pixel = x1; x_pixel < x2; x_pixel++) {
+    for (uint16_t x_pixel = x1_clip; x_pixel < x2_clip; x_pixel++) {
         variable.value = x_min + (x_pixel - x1) * dx;
         double y_value = evaluate_token_expression(expr, &env);
 
@@ -184,9 +191,7 @@ void plot_expression(ST7789* display, TokenExpression* expr,
             }
 
             if (draw_segment) {
-                uint16_t vertical_jump = prev_y_pixel > y_pixel
-                                    ? prev_y_pixel - y_pixel
-                                    : y_pixel - prev_y_pixel;
+                uint16_t vertical_jump = prev_y_pixel > y_pixel ? prev_y_pixel - y_pixel : y_pixel - prev_y_pixel;
                 if (vertical_jump > PIXEL_SIZE) {
                     st7789_draw_vertical_line(display, prev_x_pixel,
                         prev_y_pixel > y_pixel ? y_pixel : prev_y_pixel,
@@ -201,4 +206,72 @@ void plot_expression(ST7789* display, TokenExpression* expr,
         prev_y_value = y_value;
         prev_defined = true;
     }
+}
+
+void plot_expressions(ST7789* display, PlottingExpression* expressions, size_t count, 
+                        uint16_t x1, uint16_t y1, 
+                        uint16_t x2, uint16_t y2,
+                        double x_min, double x_max,
+                        double y_min, double y_max,
+                        uint16_t x1_clip, uint16_t x2_clip,
+                        const uint16_t* colors) {
+    for (size_t i = 0; i < count; i++) {
+        plot_expression(display, &expressions[i].expression, x1, y1, x2, y2, x_min, x_max, y_min, y_max, x1_clip, x2_clip, colors[i]);
+    }
+}
+
+void clear_cursor(ST7789* display, 
+                    PlottingExpression* expressions, size_t count, 
+                    size_t current_expression_index,
+                    const uint16_t* colors,
+                    uint16_t x1, uint16_t y1,
+                    uint16_t x2, uint16_t y2,
+                    double x_min, double x_max,
+                    double y_min, double y_max,
+                    double old_cursor_x) {
+    double dx = (x_max - x_min) / (double)(x2 - x1);
+    double dy = (y_max - y_min) / (double)(y2 - y1);
+    
+    Variable variable = {.name = "x", .value = x_min + (old_cursor_x - x1) * dx };
+    VariableEnvironment env = { .variables = &variable, .count = 1 };
+    
+    double old_y_value = evaluate_token_expression(&expressions[current_expression_index].expression, &env);
+    uint16_t old_y_pixel = y2 - (uint16_t)((old_y_value - y_min) / dy);
+
+    // clear the old cursor
+    st7789_fill_rect(display, old_cursor_x - PIXEL_SIZE, old_y_pixel - PIXEL_SIZE, PIXEL_SIZE * 4, PIXEL_SIZE * 4, COLOR565(255, 255, 255));
+
+    // draw the graphs back
+    draw_axes(display, x1, y1, x2, y2, x_min, x_max, y_min, y_max);
+    plot_expressions(display, expressions, count, x1, y1, x2, y2, x_min, x_max, y_min, y_max, 0, ST7789_WIDTH, colors);
+}
+
+// what i really dont like about this is that this function now knows about plottingexpression from the graphing page. gotta think about how i can refactor this in the future.
+void draw_cursor(ST7789* display, 
+                    PlottingExpression* expressions, size_t count,
+                    size_t current_expression_index,
+                    const uint16_t* colors,
+                    uint16_t x1, uint16_t y1,
+                    uint16_t x2, uint16_t y2,
+                    double x_min, double x_max,
+                    double y_min, double y_max,
+                    double old_cursor_x, double new_cursor_x) {
+    double dx = (x_max - x_min) / (double)(x2 - x1);
+    double dy = (y_max - y_min) / (double)(y2 - y1);
+    
+    Variable variable = {.name = "x", .value = x_min + (old_cursor_x - x1) * dx };
+    VariableEnvironment env = { .variables = &variable, .count = 1 };
+
+    clear_cursor(display, expressions, count, current_expression_index, colors, x1, y1, x2, y2, x_min, x_max, y_min, y_max, old_cursor_x);
+
+    variable.value = x_min + (new_cursor_x - x1) * dx;
+    double new_y_value = evaluate_token_expression(&expressions[current_expression_index].expression, &env);
+    uint16_t new_y_pixel = y2 - (uint16_t)((new_y_value - y_min) / dy);
+
+    // draw a crosshair cursor
+    st7789_fill_rect(display, new_cursor_x, new_y_pixel - PIXEL_SIZE, PIXEL_SIZE, PIXEL_SIZE, COLOR565(0, 0, 0)); // top
+    st7789_fill_rect(display, new_cursor_x, new_y_pixel, PIXEL_SIZE, PIXEL_SIZE, COLOR565(0, 0, 0)); // middle
+    st7789_fill_rect(display, new_cursor_x, new_y_pixel + PIXEL_SIZE, PIXEL_SIZE, PIXEL_SIZE, COLOR565(0, 0, 0)); // bottom
+    st7789_fill_rect(display, new_cursor_x - PIXEL_SIZE, new_y_pixel, PIXEL_SIZE, PIXEL_SIZE, COLOR565(0, 0, 0)); // left
+    st7789_fill_rect(display, new_cursor_x + PIXEL_SIZE, new_y_pixel, PIXEL_SIZE, PIXEL_SIZE, COLOR565(0, 0, 0)); // right
 }
